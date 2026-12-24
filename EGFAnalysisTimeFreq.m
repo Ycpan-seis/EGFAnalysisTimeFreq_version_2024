@@ -1251,6 +1251,21 @@ if get(handles.TimeDomain, 'Value')==1   % time domain method
         filter.SampleF = gfcn.SampleF;
     end    
 
+    % modified by Yichen use AI, 2026-12-24: fir1 needs normalized cutoff < 1, i.e.
+    % (2/SampleF)/(StartT - 0.5*BandWidth) < 1. If not, the requested minimum period is
+    % below the Nyquist limit of the data and the user must increase the minimum period.
+    MinPeriodAllowed = 2/filter.SampleF + 0.5*filter.BandWidth;
+    if cross.StartT <= MinPeriodAllowed
+        SuggStartT = ceil(MinPeriodAllowed*10 + 1)/10;
+        msg = sprintf(['Minimum period (StartPeriod = %.2f s) is too short for the data sampling rate ', ...
+            '(fs = %.4f Hz, Nyquist period = %.2f s). ', ...
+            'StartPeriod must be larger than %.2f s (2/fs + 0.5*BandWidth) ', ...
+            'because the lower edge of the pass band would exceed the Nyquist frequency. ', ...
+            'Please increase StartPeriod to at least %.1f s.'], ...
+            cross.StartT, filter.SampleF, 2/filter.SampleF, MinPeriodAllowed, SuggStartT);
+        errordlg(msg, 'Sampling Rate Too Low');
+        error('%s', msg);
+    end
     HalfFilterNum =  round(filter.Length/2);
     WinWave((WaveNumPt + 1):(WaveNumPt + HalfFilterNum)) = 0;
     % band pass filtering
@@ -1576,13 +1591,16 @@ end
 
 % find the group velocity corresponding to the maximum amplitude of the
 % envelope at each period
-[GroupVMaxAmp, maxIndex] = max(GroupVImg,[],1);
-JJ = abs(GroupVMaxAmp - GroupVDisp) < 0.01;
+% modified by Yichen use AI, 2026-12-24: compare velocity at the maximum amplitude
+% (not the amplitude itself), and use sum(JJ); length(JJ) was always NumCtrT
+[~, maxIndex] = max(GroupVImg,[],1);
+GroupVAtMaxAmp = VPoint(1) + (maxIndex - 1)*dc;
+JJ = abs(GroupVAtMaxAmp - GroupVDisp) < 0.01;
 % if the picked dispersion is very different from the dispersion
 % corresponding to the maximum amplitude of the envelope (only 1/10 points
 % are overlapping), not save the dispersion curve and will not pick phase
 % velocity dispersion curve by setting IsDispGood = 0
-if length(JJ) < 0.1*NumCtrT  
+if sum(JJ) < 0.1*NumCtrT  
     IsDispGood = 0;
 else   
     % find reasonable dispersion points with high SNR
@@ -2195,6 +2213,10 @@ CoreSeg = AcceptedSeg(idxLongest);
 
 TstartIX = find(abs(RawDisper(:,1)-Nonzero(CoreSeg,1))<1e-6);
 TendIX   = find(abs(RawDisper(:,1)-Nonzero(CoreSeg,2))<1e-6);
+% modified by Yichen use AI, 2026-12-24: keep core segment indices for backward merge;
+% TstartIX/TendIX may point to the rejected segment after forward break
+TstartIXcore = TstartIX;
+TendIXcore   = TendIX;
 
 NewDisper = RawDisper(TstartIX:TendIX,:);
 
@@ -2231,8 +2253,10 @@ for ii = idxLongest-1 : -1 : 1
     
 end
 % backward
-PrevTstartIX = TstartIX;
-PrevTendIX   = TendIX;
+% modified by Yichen use AI, 2026-12-24: start from the core segment, not the segment
+% that caused the forward loop to break
+PrevTstartIX = TstartIXcore;
+PrevTendIX   = TendIXcore;
 
 for ii = idxLongest+1 : length(AcceptedSeg)
     
@@ -2566,6 +2590,10 @@ CoreSeg = AcceptedSeg(idxLongest);
 
 TstartIX = find(abs(RawDisper(:,1)-Nonzero(CoreSeg,1))<1e-6);
 TendIX   = find(abs(RawDisper(:,1)-Nonzero(CoreSeg,2))<1e-6);
+% modified by Yichen use AI, 2026-12-24: keep core segment indices for backward merge;
+% TstartIX/TendIX may point to the rejected segment after forward break
+TstartIXcore = TstartIX;
+TendIXcore   = TendIX;
 
 NewDisper = RawDisper(TstartIX:TendIX,:);
 
@@ -2602,8 +2630,10 @@ for ii = idxLongest-1 : -1 : 1
     
 end
 % backward
-PrevTstartIX = TstartIX;
-PrevTendIX   = TendIX;
+% modified by Yichen use AI, 2026-12-24: start from the core segment, not the segment
+% that caused the forward loop to break
+PrevTstartIX = TstartIXcore;
+PrevTendIX   = TendIXcore;
 
 for ii = idxLongest+1 : length(AcceptedSeg)
     
@@ -2741,6 +2771,17 @@ filter.CtrT = str2num(get(handles.FilterCenterT,'String'));
 filter.BandWidth = str2num(get(handles.FilterBandWidthT,'String'));
 filter.LowF = (2/filter.SampleF)/(filter.CtrT + 0.5*filter.BandWidth);
 filter.HighF = (2/filter.SampleF)/(filter.CtrT - 0.5*filter.BandWidth);    
+% modified by Yichen use AI, 2026-12-24: report sampling-rate problem instead of passing an
+% out-of-range cutoff to fir1
+if filter.HighF >= 1 || filter.LowF <= 0 || filter.LowF >= filter.HighF
+    msg = sprintf(['Filter design failed: Center T = %.2f s, BandWidth = %.2f s is too short ', ...
+        'for sampling frequency fs = %.4f Hz (Nyquist period = %.2f s). ', ...
+        'Please increase Center T to larger than %.2f s.'], ...
+        filter.CtrT, filter.BandWidth, filter.SampleF, 2/filter.SampleF, ...
+        2/filter.SampleF + 0.5*filter.BandWidth);
+    errordlg(msg, 'Sampling Rate Too Low');
+    error('%s', msg);
+end
 % Kaiser Window
 prompt = {'Please input beta value of Kaiser window (e.g.: ...,6, 7, 8, 9...) (Increasing beta widens the main lobe and decreases the amplitude of the sidelobes'};
 title = ['Kaiser Window Parameter for Phase V Dispersion'];
